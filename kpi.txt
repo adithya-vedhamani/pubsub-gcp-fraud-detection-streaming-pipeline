@@ -1,0 +1,175 @@
+# Pub/Sub Subscription Setup Commands
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+
+gcloud pubsub subscriptions delete fraud-transactions-input-sub --project=your-gcp-project-id
+gcloud pubsub subscriptions create fraud-transactions-input-sub \
+  --topic=fraud-transactions-input --project=your-gcp-project-id
+
+# Authentication Commands
+gcloud auth application-default login
+gcloud auth application-default set-quota-project your-gcp-project-id
+
+
+
+
+Here are 5 distinct, hackathon‑friendly KPIs you can run now (only using `transactions_raw` and `fraud_alerts`).
+
+1) Time to Detection (TTD) – average ms (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH alerts AS (
+  SELECT transaction_id, ingested_at, detected_at
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY transaction_id ORDER BY detected_at) = 1
+)
+SELECT AVG(TIMESTAMP_DIFF(detected_at, ingested_at, MILLISECOND)) AS avg_ttd_ms
+FROM alerts;
+```
+
+2) Alert rate – % of transactions alerted (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH tx AS (
+  SELECT DISTINCT transaction_id
+  FROM `your-gcp-project-id.fraud_detection.transactions_raw`
+  WHERE COALESCE(ingested_at, TIMESTAMP(timestamp))
+        BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+),
+alerted AS (
+  SELECT DISTINCT transaction_id
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+)
+SELECT SAFE_DIVIDE(COUNT(a.transaction_id), COUNT(t.transaction_id)) AS alert_rate
+FROM tx t
+LEFT JOIN alerted a USING (transaction_id);
+```
+
+3) Alerted amount share – % of total amount (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH window_tx AS (
+  SELECT DISTINCT transaction_id, amount
+  FROM `your-gcp-project-id.fraud_detection.transactions_raw`
+  WHERE COALESCE(ingested_at, TIMESTAMP(timestamp))
+        BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+),
+alerted AS (
+  SELECT DISTINCT transaction_id
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+),
+totals AS (
+  SELECT
+    (SELECT SUM(amount) FROM window_tx) AS total_amount,
+    (SELECT SUM(w.amount) FROM window_tx w JOIN alerted a USING (transaction_id)) AS alerted_amount
+)
+SELECT SAFE_MULTIPLY(SAFE_DIVIDE(alerted_amount, total_amount), 100) AS alerted_amount_pct
+FROM totals;
+```
+
+4) Top fraud patterns – distribution by flag (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH alerts AS (
+  SELECT DISTINCT transaction_id, fraud_flags
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+),
+flags AS (
+  SELECT
+    REPLACE(flag, '"', '') AS fraud_flag
+  FROM alerts,
+  UNNEST(JSON_EXTRACT_ARRAY(fraud_flags)) AS flag
+)
+SELECT
+  fraud_flag,
+  COUNT(*) AS cnt,
+  SAFE_MULTIPLY(SAFE_DIVIDE(COUNT(*), SUM(COUNT(*)) OVER ()), 100) AS pct
+FROM flags
+GROUP BY fraud_flag
+ORDER BY cnt DESC
+LIMIT 10;
+```
+
+5) Alerts by channel – distribution by transaction_type (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH a AS (
+  SELECT DISTINCT transaction_id
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+)
+SELECT
+  r.transaction_type,
+  COUNT(*) AS alerts,
+  SAFE_MULTIPLY(SAFE_DIVIDE(COUNT(*), SUM(COUNT(*)) OVER ()), 100) AS pct
+FROM `your-gcp-project-id.fraud_detection.transactions_raw` r
+JOIN a USING (transaction_id)
+GROUP BY r.transaction_type
+ORDER BY alerts DESC;
+```
+
+
+Here are 5 additional, distinct KPIs you can run now using only `transactions_raw` and `fraud_alerts`.
+
+Alerts trend by hour (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+SELECT
+  FORMAT_TIMESTAMP('%Y-%m-%d %H:00', detected_at) AS hour,
+  COUNT(DISTINCT transaction_id) AS alerts
+FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+GROUP BY hour
+ORDER BY hour;
+```
+
+High-risk alert share (risk_score ≥ 80, last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH a AS (
+  SELECT DISTINCT transaction_id, risk_score
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+)
+SELECT
+  SAFE_MULTIPLY(SAFE_DIVIDE(SUM(CASE WHEN risk_score >= 80 THEN 1 END), COUNT(*)), 100) AS high_risk_alert_pct
+FROM a;
+```
+
+Avg amount: alerted vs non‑alerted (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+WITH win_tx AS (
+  SELECT DISTINCT transaction_id, amount
+  FROM `your-gcp-project-id.fraud_detection.transactions_raw`
+  WHERE COALESCE(ingested_at, TIMESTAMP(timestamp))
+        BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+),
+alerted AS (
+  SELECT DISTINCT transaction_id
+  FROM `your-gcp-project-id.fraud_detection.fraud_alerts`
+  WHERE detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+)
+SELECT
+  AVG(CASE WHEN a.transaction_id IS NOT NULL THEN w.amount END) AS avg_alert_amount,
+  AVG(CASE WHEN a.transaction_id IS NULL  THEN w.amount END) AS avg_nonalert_amount
+FROM win_tx w
+LEFT JOIN alerted a USING (transaction_id);
+```
+
+Top merchants by alerts (last 24h)
+# Replace 'your-gcp-project-id' with your actual GCP project ID
+```sql
+SELECT
+  r.merchant_id,
+  COUNT(*) AS alerts
+FROM `your-gcp-project-id.fraud_detection.fraud_alerts` a
+JOIN `your-gcp-project-id.fraud_detection.transactions_raw` r USING (transaction_id)
+WHERE a.detected_at BETWEEN TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR) AND CURRENT_TIMESTAMP()
+GROUP BY r.merchant_id
+ORDER BY alerts DESC
+LIMIT 10;
+```
